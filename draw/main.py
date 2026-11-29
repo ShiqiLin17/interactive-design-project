@@ -198,11 +198,14 @@ class Tracker(threading.Thread):
 
 
 def pick_camera():
-    try:
-        with open(CAMERA_FILE) as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        pass
+    root = os.path.dirname(HERE)
+    for path in (CAMERA_FILE, os.path.join(root, "christmas-fog-window", ".camera"),
+                 os.path.join(root, "air-throw", ".camera"), os.path.join(root, "color-palette", ".camera")):
+        try:                                   # your choice here, or the one you picked in another project
+            with open(path) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            pass
     if sys.platform == "darwin":
         try:
             import subprocess
@@ -690,6 +693,24 @@ def main():
         (CAMERA_INDEX if CAMERA_INDEX is not None else pick_camera())
     cap = open_camera(cam_index)
     ok, frame = cap.read()
+    for _ in range(10):                        # the camera can take a moment to wake up
+        if ok:
+            break
+        time.sleep(0.15)
+        ok, frame = cap.read()
+    if not ok:                                 # that camera didn't work: try the others
+        cap.release()
+        for i in range(5):
+            if i == cam_index:
+                continue
+            c2 = open_camera(i)
+            time.sleep(0.3)
+            ok, frame = c2.read()
+            if ok:
+                cap, cam_index = c2, i
+                print(f"Using camera {i} (press V to switch)")
+                break
+            c2.release()
     if not ok:
         print("Couldn't open the camera. On a Mac, allow camera access for Terminal in "
               "System Settings > Privacy & Security > Camera, then try again.")
