@@ -213,9 +213,21 @@ class Fog:
         """Wipe the area swept by a line segment moving from edge0 to edge1 (like the side of a fist)."""
         s = self.s
         pts = np.array([edge0[0], edge0[1], edge1[1], edge1[0]], np.float32) / s
-        cv2.fillPoly(self.mask, [pts.astype(np.int32)], 0.0, cv2.LINE_AA)
+        hull = cv2.convexHull(np.round(pts).astype(np.int32))   # stays filled even if the hand turns mid-swipe
+        cv2.fillConvexPoly(self.mask, hull, 0.0, cv2.LINE_AA)
         for e in (edge0, edge1):
             self.wipe(e[0], e[1], radius)
+
+    def wipe_path(self, edge0, edge1, radius, step):
+        """Sweep from edge0 to edge1 in small steps, so fast or curved wipes leave no gaps."""
+        move = max(np.linalg.norm(edge1[0] - edge0[0]), np.linalg.norm(edge1[1] - edge0[1]))
+        n = int(min(12, max(1, math.ceil(move / max(step, 1)))))
+        prev = edge0
+        for i in range(1, n + 1):
+            k = i / n
+            cur = (edge0[0] + (edge1[0] - edge0[0]) * k, edge0[1] + (edge1[1] - edge0[1]) * k)
+            self.wipe_sweep(prev, cur, radius)
+            prev = cur
 
     def breathe(self, x, y, radius, amount):
         """Add fog in a soft cloud around (x, y)."""
@@ -356,6 +368,9 @@ class HandState:
         self.draw_start = 0.0
         self.drew_at = -10.0   # when this hand last drew (no wiping right after, so letters survive)
         self.last_edge = None
+        self.edge_s = None     # smoothed wiping edge
+        self.edge_at = -10.0   # when the fist last wiped
+        self.wiping = False
         self.pinch_since = 0.0
         self.spawned = False
         self.smooth = None
@@ -365,12 +380,14 @@ def hand_size(lm):
     return np.linalg.norm(lm[0] - lm[9]) + 1e-6
 
 
-def is_fist(lm):
-    """A closed hand: at least 3 fingertips curled in (closer to the wrist than their knuckles)."""
+def is_fist(lm, loose=False):
+    """A closed hand: at least 3 fingertips curled in (closer to the wrist than their knuckles).
+    loose: easier test used while already wiping, so the fist doesn't flicker off mid-wipe."""
     wrist = lm[0]
-    curled = sum(np.linalg.norm(lm[tip] - wrist) < np.linalg.norm(lm[tip - 3] - wrist) * 1.15
+    k, need = (1.3, 2) if loose else (1.15, 3)
+    curled = sum(np.linalg.norm(lm[tip] - wrist) < np.linalg.norm(lm[tip - 3] - wrist) * k
                  for tip in (8, 12, 16, 20))
-    return curled >= 3
+    return curled >= need
 
 
 def pen_still_down(lm):
@@ -508,19 +525,28 @@ class FogWindow:
             lm = st.smooth
             size = hand_size(lm)
             # closed fist: wipe with the pinky side of the hand (unless you're holding an ornament)
-            fist = label == self.sticker_hand and is_fist(lm)      # only the sticker hand wipes
+            fist = label == self.sticker_hand and is_fist(lm, loose=st.wiping)   # only the sticker hand wipes
             if fist and st.pinch != "grab":
                 if st.pinch is not None and not (label == self.sticker_hand and st.spawned):
                     st.pinch = None              # a pinch that was really a fist closing: cancel it
                 if st.pinch is None:
                     e0, e1 = fist_edge(lm, size)
-                    if st.last_edge is not None:
-                        self.fog.wipe_sweep(st.last_edge, (e0, e1), size * 0.2)
+                    recent = now - st.edge_at < 0.3        # a dropped frame or two doesn't break the stroke
+                    if st.edge_s is None or not recent:
+                        st.edge_s = (e0, e1)
+                    else:                                   # steady when slow, quick to follow when fast
+                        s0, s1 = st.edge_s
+                        speed = (np.linalg.norm(e0 - s0) + np.linalg.norm(e1 - s1)) / (2 * size)
+                        a = float(np.clip(0.35 + speed * 1.5, 0.35, 0.9))
+                        st.edge_s = (s0 + (e0 - s0) * a, s1 + (e1 - s1) * a)
+                    e0, e1 = st.edge_s
+                    if st.last_edge is not None and recent:
+                        self.fog.wipe_path(st.last_edge, (e0, e1), size * 0.2, size * 0.12)
                     else:
                         self.fog.wipe(e0, e1, size * 0.2)
-                    st.last_edge = (e0, e1)
+                    st.last_edge, st.edge_at, st.wiping = (e0, e1), now, True
                     continue
-            st.last_edge = None
+            st.wiping = False
             if label == self.sticker_hand:
                 self._sticker_hand(st, lm, size, now)
             else:
@@ -528,7 +554,7 @@ class FogWindow:
 
         for label, st in self.states.items():
             if label not in seen:
-                st.smooth, st.last_edge = None, None
+                st.smooth, st.wiping = None, False
                 if st.pinch is not None:
                     st.pinch = None
                     if label == self.move_hand():
@@ -665,7 +691,7 @@ class FogWindow:
                 paste(out, label, c[0], c[1])
         for label, _ in hands:
             st = self.states[label]
-            if st.smooth is None or st.last_edge is not None:   # hide previews while wiping with a fist
+            if st.smooth is None or st.wiping:   # hide previews while wiping with a fist
                 continue
             lm = st.smooth
             size = hand_size(lm)
@@ -837,7 +863,7 @@ class LightFix:
         return np.stack(cols, 1).astype(np.uint8).reshape(256, 1, 3)
 
     def for_tracking(self, frame):
-        small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+        small = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
         small = cv2.LUT(small, self.lut())
         lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
         lab[..., 0] = self.clahe.apply(lab[..., 0])
