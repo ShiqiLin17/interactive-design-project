@@ -33,7 +33,8 @@ from server import Room  # noqa: E402
 CAMERA_INDEX = None          # None = remember your last choice (V to switch), or prefer the laptop camera
 WIDTH, HEIGHT = 1280, 720
 BEAUTY_FILTER = True         # Shiqi's Douyin-style filter on the camera
-PINCH_ON, PINCH_OFF = 0.32, 0.48
+FIST_ON, FIST_OFF = 1.25, 1.5  # fingertip-to-wrist vs knuckle-to-wrist: below = finger curled, above = straight
+FALL_SPEED = 170             # how fast (pixels/second) things thrown to you drift down, so you can catch them
 THROW_SPEED = 900            # how fast (pixels/second) an upward flick must be to count as a throw
 STICKER_W = 170
 PHOTO_W = 210
@@ -188,6 +189,10 @@ class Thing:
         self.anim = None            # (start time, duration, from, to, angle from/to, on_done)
         self.cache = None
         self.held = False
+        self.falling = False        # thrown to you and drifting down: close your hand on it to catch it
+        self.vx = self.vy = 0.0
+        self.spin = 0.0
+        self.t_prev = None
 
     def radius(self):
         h, w = self.base.shape[:2]
@@ -198,7 +203,18 @@ class Thing:
                      (to[0], to[1], self.angle if angle_to is None else angle_to,
                       self.scale if scale_to is None else scale_to), done)
 
-    def update(self, now):
+    def update(self, now, floor_y=None):
+        if self.falling:
+            dt = 0.0 if self.t_prev is None else min(now - self.t_prev, 0.05)
+            self.t_prev = now
+            self.vy += 45 * dt
+            self.x += (self.vx + math.sin(now * 2.2 + self.spin) * 40) * dt
+            self.y += self.vy * dt
+            self.angle += math.sin(now * 1.7 + self.spin) * 12 * dt
+            if floor_y is not None and self.y >= floor_y:
+                self.falling = False
+                self.animate(now, (self.x, floor_y + 12), 0.4)
+            return
         if not self.anim:
             return
         t0, dur, a, b, done = self.anim
@@ -297,7 +313,8 @@ class AirThrow:
         self.w, self.h, self.room = w, h, room
         self.things = []
         self.held = {}              # hand label -> (thing, offset, recent positions)
-        self.pinch = {}             # hand label -> bool
+        self.fist = {}              # hand label -> bool (closed hand)
+        self.palm = {}              # hand label -> palm center
         self.flash = 0.0
         self.toast = ("", 0.0)
         self.profile = load_profile()
@@ -438,11 +455,13 @@ class AirThrow:
                 continue
             chip = next((c for c in self.chips if c[0] == sender_id), None)
             sx = chip[1] if chip else self.w / 2
-            t = Thing(rgba, item, sx, -rgba.shape[0], np.random.uniform(-30, 30))
-            t.animate(now, (self.w * np.random.uniform(0.3, 0.7), self.h * np.random.uniform(0.4, 0.62)), 0.9,
-                      angle_to=np.random.uniform(-8, 8))
+            t = Thing(rgba, item, sx, -rgba.shape[0] * 0.5, np.random.uniform(-20, 20))
+            t.falling = True
+            t.vx = (self.w * np.random.uniform(0.3, 0.7) - sx) / 3.0
+            t.vy = FALL_SPEED
+            t.spin = np.random.uniform(0, 6.28)
             self.things.append(t)
-            self.say(f"from {sender}", now)
+            self.say(f"from {sender} - catch it!", now)
 
     @staticmethod
     def _local(url):
@@ -451,39 +470,72 @@ class AirThrow:
             return path if os.path.isfile(path) else ""
         return ""
 
-    # ---------- hands: grab, move, throw
+    # ---------- hands: close your hand to grab or catch, open it to let go or throw
+    @staticmethod
+    def hand_state(lm, was_closed):
+        """Closed hand (fist) when most fingertips are curled back toward the wrist."""
+        ratios = [np.linalg.norm(lm[tip] - lm[0]) / (np.linalg.norm(lm[mcp] - lm[0]) + 1e-6)
+                  for tip, mcp in ((8, 5), (12, 9), (16, 13), (20, 17))]
+        if was_closed:
+            return sum(r < FIST_OFF for r in ratios) >= 3
+        return sum(r < FIST_ON for r in ratios) >= 3
+
+    @staticmethod
+    def palm_center(lm):
+        return lm[[0, 5, 9, 13, 17]].mean(axis=0)
+
     def update(self, hands, now):
         seen = set()
         for label, lm in hands:
             if label in seen:
                 continue
             seen.add(label)
-            size = np.linalg.norm(lm[0] - lm[9]) + 1e-6
-            d = np.linalg.norm(lm[4] - lm[8]) / size
-            p = (lm[4] + lm[8]) / 2
-            was = self.pinch.get(label, False)
-            pinched = d < (PINCH_OFF if was else PINCH_ON)
-            self.pinch[label] = pinched
-            if pinched and not was:
+            p = self.palm_center(lm)
+            self.palm[label] = p
+            was = self.fist.get(label, False)
+            closed = self.hand_state(lm, was)
+            self.fist[label] = closed
+            if closed and not was:
+                reach = np.linalg.norm(lm[0] - lm[9]) * 0.6
                 for t in reversed(self.things):
-                    if t.anim is None and math.hypot(t.x - p[0], t.y - p[1]) < t.radius() * 0.9:
+                    if (t.anim is None or t.falling) and math.hypot(t.x - p[0], t.y - p[1]) < t.radius() + reach:
+                        caught = t.falling
+                        t.falling, t.anim = False, None
                         self.things.remove(t)
                         self.things.append(t)
                         t.held = True
                         self.held[label] = (t, (t.x - p[0], t.y - p[1]), [(now, p[0], p[1])])
+                        if caught:
+                            self.say("caught it!", now)
                         break
-            elif pinched and label in self.held:
+            elif closed and label in self.held:
                 t, off, hist = self.held[label]
+                # pull the thing into the fist so it feels held
+                off = (off[0] * 0.85, off[1] * 0.85)
+                self.held[label] = (t, off, hist)
                 t.x, t.y = p[0] + off[0], p[1] + off[1]
                 hist.append((now, p[0], p[1]))
                 del hist[:-8]
-            elif not pinched and label in self.held:
+            elif not closed and label in self.held:
                 self._release(label, now)
         for label in list(self.held):
             if label not in seen:
                 self._release(label, now, throw=False)
+        for label in list(self.palm):
+            if label not in seen:
+                del self.palm[label]
+                self.fist.pop(label, None)
+        floor_y = self.h * 0.72
         for t in self.things:
-            t.update(now)
+            t.update(now, floor_y)
+
+    def hand_hint(self, label):
+        """Is an open hand close enough to something that closing it would grab it?"""
+        p = self.palm.get(label)
+        if p is None or self.fist.get(label):
+            return False
+        return any((t.anim is None or t.falling) and math.hypot(t.x - p[0], t.y - p[1]) < t.radius() * 1.2
+                   for t in self.things)
 
     def _release(self, label, now, throw=True):
         t, off, hist = self.held.pop(label)
@@ -622,9 +674,14 @@ def main():
         app.update(hands, now)
         out = app.draw(frame, now, face_pts)
         for label, lm in hands:
-            p = (lm[4] + lm[8]) / 2
-            on = app.pinch.get(label)
-            cv2.circle(out, (int(p[0]), int(p[1])), 10 if on else 7, (255, 255, 255), 2 if on else 1, cv2.LINE_AA)
+            p = app.palm_center(lm)
+            c = (int(p[0]), int(p[1]))
+            r = int(np.linalg.norm(lm[0] - lm[9]) * 0.45)
+            if app.fist.get(label):
+                cv2.circle(out, c, max(8, r // 2), (255, 255, 255), -1, cv2.LINE_AA)
+            else:
+                ready = app.hand_hint(label)
+                cv2.circle(out, c, r, (200, 235, 255) if ready else (255, 255, 255), 3 if ready else 1, cv2.LINE_AA)
         cv2.imshow(win, out)
 
         key = cv2.waitKey(1) & 0xFF

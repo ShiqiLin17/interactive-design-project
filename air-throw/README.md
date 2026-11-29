@@ -14,8 +14,9 @@ You can throw **stickers**, **photos** and your **profile card** (Instagram, Xia
 
 | Do this | What happens |
 |---|---|
-| 🤏 Pinch **thumb + index** on something | Grab it and move it around |
-| Flick your hand **up toward a name** while pinching, then let go | Throw it to that person |
+| ✊ **Close your hand** (open → fist) on something | Grab it and move it around |
+| Flick your fist **up toward a name**, then **open your hand** | Throw it to that person |
+| ✊ **Close your hand** on something falling toward you | Catch it (if you miss, it lands at the bottom) |
 | **S** | Add the next sticker (your watercolor stickers) |
 | **P** | Snap a photo with the camera (filter on) |
 | **C** | Add your profile card (edit `profile.json`; put a photo next to it as `me.jpg`) |
@@ -25,7 +26,7 @@ You can throw **stickers**, **photos** and your **profile card** (Instagram, Xia
 | **F** | Fullscreen |
 | **Q** | Quit |
 
-Things thrown to you fly in from that person's name and land on your screen. Photos people throw you are saved in `received/`.
+Things thrown to you drift down from that person's name so you can catch them with your hand. Photos people throw you are saved in `received/`.
 
 ## On a phone or laptop
 
