@@ -1,0 +1,4 @@
+.camera
+screenshots/
+*.task
+__pycache__/
