@@ -863,11 +863,13 @@ class LightFix:
         return np.stack(cols, 1).astype(np.uint8).reshape(256, 1, 3)
 
     def for_tracking(self, frame):
-        small = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
-        small = cv2.LUT(small, self.lut())
-        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
-        lab[..., 0] = self.clahe.apply(lab[..., 0])
-        out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+        small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+        out = cv2.LUT(small, self.lut())
+        tinted = float(np.abs(self.gain - 1).max()) > 0.25
+        if self.lum < 0.25 or self.lum > 0.7 or tinted:   # tricky light: also boost local contrast
+            lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+            lab[..., 0] = self.clahe.apply(lab[..., 0])
+            out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
         if self.lum < 0.15:                              # very dark: the camera picture is grainy
             out = cv2.GaussianBlur(out, (3, 3), 0)
         return out
@@ -889,6 +891,8 @@ class Tracker(threading.Thread):
         self.t0, self.last_ts = time.time(), -1
         self.light = LightFix()
         self.show_fix = LIGHT_FIX
+        self.n, self.face_last = 0, None
+        self.fps, self.fps_t, self.fps_n = 0.0, time.time(), 0
 
     def run(self):
         while self.running:
@@ -910,7 +914,14 @@ class Tracker(threading.Thread):
             if self.show_fix:
                 frame = self.light.for_display(frame)
             hands = self.hand_lm.detect_for_video(img, ts)
-            face = self.face_lm.detect_for_video(img, ts)
+            # hands every frame (they move fast); the face every other frame, which halves the tracking work
+            self.n += 1
+            if self.face_last is None or self.n % 2 == 0:
+                self.face_last = self.face_lm.detect_for_video(img, ts)
+            face = self.face_last
+            self.fps_n += 1
+            if now - self.fps_t >= 1.0:
+                self.fps, self.fps_t, self.fps_n = self.fps_n / (now - self.fps_t), now, 0
             with self.cond:
                 self.latest = (frame, hands, face, now)
                 self.seq += 1
@@ -1034,6 +1045,9 @@ def main():
             if tag is not None:
                 paste(out, tag, w // 2, 30)
         cv2.imshow(win, out)
+        if now - getattr(main, "_fps_said", 0) > 5:      # tracking speed, in the terminal, every 5 seconds
+            main._fps_said = now
+            print(f"tracking {tracker.fps:.0f} fps")
 
         key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), 27):
