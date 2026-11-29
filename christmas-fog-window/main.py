@@ -898,7 +898,9 @@ class Tracker(threading.Thread):
         while self.running:
             with self.lock:
                 cap = self.cap
+            t_read = time.time()
             ok, frame = cap.read()
+            t_got = time.time()
             if not ok:
                 time.sleep(0.01)
                 continue
@@ -920,6 +922,8 @@ class Tracker(threading.Thread):
                 self.face_last = self.face_lm.detect_for_video(img, ts)
             face = self.face_last
             self.fps_n += 1
+            self.cam_ms = getattr(self, "cam_ms", 0) * 0.9 + (t_got - t_read) * 100
+            self.work_ms = getattr(self, "work_ms", 0) * 0.9 + (time.time() - t_got) * 100
             if now - self.fps_t >= 1.0:
                 self.fps, self.fps_t, self.fps_n = self.fps_n / (now - self.fps_t), now, 0
             with self.cond:
@@ -944,6 +948,7 @@ def open_camera(index):
     cap = cv2.VideoCapture(index)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+    cap.set(cv2.CAP_PROP_FPS, 30)
     return cap
 
 
@@ -1047,7 +1052,8 @@ def main():
         cv2.imshow(win, out)
         if now - getattr(main, "_fps_said", 0) > 5:      # tracking speed, in the terminal, every 5 seconds
             main._fps_said = now
-            print(f"tracking {tracker.fps:.0f} fps")
+            print(f"tracking {tracker.fps:.0f} fps  (waiting for camera {getattr(tracker, 'cam_ms', 0):.0f} ms, "
+                  f"tracking {getattr(tracker, 'work_ms', 0):.0f} ms per frame)")
 
         key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), 27):
