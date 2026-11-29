@@ -7,7 +7,7 @@ Other hand:    pinch thumb + index to write in the fog (let go to stop); thumb +
                thumb + ring switches your face filter
 Sticker hand:  close it into a fist and wipe with the pinky side
 
-Keys: V switch camera · E face filter · S swap hands · R fog all · W wipe all · H help · Z undo · C clear stickers · P screenshot · F fullscreen · Q quit
+Keys: V switch camera · L light fix · E face filter · S swap hands · R fog all · W wipe all · H help · Z undo · C clear stickers · P screenshot · F fullscreen · Q quit
 """
 import math
 import os
@@ -30,6 +30,7 @@ import text
 # ---------------------------------------------------------------- settings
 CAMERA_INDEX = None          # None = remember your last choice (press V to switch), or prefer the built-in laptop camera
 WIDTH, HEIGHT = 1280, 720
+LIGHT_FIX = True             # even out dim, bright and colored (neon) light. Tracking always uses it; L toggles the picture
 FOG_REGROW_SECONDS = 0       # 0 = fog only comes from your breath; e.g. 25 = slowly fogs back up
 BREATH_FOG_SECONDS = 1.8     # how long you blow to fog up the whole mirror
 MOUTH_OPEN = 0.045           # how open your mouth must be to count as blowing (raise if too sensitive)
@@ -799,6 +800,56 @@ def pick_camera():
     return 0
 
 
+class LightFix:
+    """Measures the light every frame and evens it out.
+
+    Tracking gets a fully corrected copy (neutral color, normal brightness, local contrast), so hands and face
+    are found in a dark room, in bright sun and under neon. The picture you see gets a gentler version, so it
+    still looks like the room you're in.
+    """
+
+    def __init__(self):
+        self.gain = np.ones(3, np.float32)   # per-channel white balance (B, G, R)
+        self.gamma = 1.0                     # brightness curve: <1 brightens, >1 darkens
+        self.lum = 0.45
+        self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(6, 6))
+        self.x = np.arange(256, dtype=np.float32) / 255
+
+    def measure(self, frame):
+        small = cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA).astype(np.float32)
+        px = small.reshape(-1, 3)
+        lumin = px.mean(1)
+        keep = (lumin > 8) & (lumin < 248)              # ignore black and blown-out pixels
+        px = px[keep] if keep.sum() > 200 else px
+        means = px.mean(0) + 1e-3
+        gain = np.clip(means.mean() / means, 0.55, 1.9)
+        lum = float(np.clip((small.reshape(-1, 3) * gain).mean() / 255, 0.02, 0.98))
+        gamma = float(np.clip(math.log(0.45) / math.log(lum), 0.4, 2.2))
+        a = 0.12                                         # smooth over time so it never flickers
+        self.gain = self.gain * (1 - a) + gain * a
+        self.gamma = self.gamma * (1 - a) + gamma * a
+        self.lum = self.lum * (1 - a) + lum * a
+
+    def lut(self, wb=1.0, bright=1.0):
+        g = self.gain ** wb
+        gm = self.gamma ** bright
+        cols = [np.clip(np.clip(self.x * gc, 0, 1) ** gm * 255, 0, 255) for gc in g]
+        return np.stack(cols, 1).astype(np.uint8).reshape(256, 1, 3)
+
+    def for_tracking(self, frame):
+        small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+        small = cv2.LUT(small, self.lut())
+        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
+        lab[..., 0] = self.clahe.apply(lab[..., 0])
+        out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+        if self.lum < 0.15:                              # very dark: the camera picture is grainy
+            out = cv2.GaussianBlur(out, (3, 3), 0)
+        return out
+
+    def for_display(self, frame):
+        return cv2.LUT(frame, self.lut(wb=0.5, bright=0.6))
+
+
 class Tracker(threading.Thread):
     """Reads the camera and runs hand + face tracking in the background; the main loop draws the latest result."""
 
@@ -810,6 +861,8 @@ class Tracker(threading.Thread):
         self.cond = threading.Condition(self.lock)
         self.latest, self.seq, self.running = None, 0, True
         self.t0, self.last_ts = time.time(), -1
+        self.light = LightFix()
+        self.show_fix = LIGHT_FIX
 
     def run(self):
         while self.running:
@@ -825,7 +878,11 @@ class Tracker(threading.Thread):
             now = time.time()
             ts = max(int((now - self.t0) * 1000), self.last_ts + 1)
             self.last_ts = ts
-            img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            self.light.measure(frame)
+            seen = self.light.for_tracking(frame)
+            img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=cv2.cvtColor(seen, cv2.COLOR_BGR2RGB))
+            if self.show_fix:
+                frame = self.light.for_display(frame)
             hands = self.hand_lm.detect_for_video(img, ts)
             face = self.face_lm.detect_for_video(img, ts)
             with self.cond:
@@ -865,15 +922,18 @@ def main():
         base_options=mp_python.BaseOptions(model_asset_path=face_model),
         running_mode=vision.RunningMode.VIDEO,
         num_faces=1,
+        min_face_detection_confidence=0.4,
+        min_face_presence_confidence=0.4,
+        min_tracking_confidence=0.4,
         output_face_blendshapes=True,     # expression scores (O-mouth vs smile) for breathing
     ))
     options = vision.HandLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=hand_model),
         running_mode=vision.RunningMode.VIDEO,
         num_hands=2,
-        min_hand_detection_confidence=0.5,
-        min_hand_presence_confidence=0.5,
-        min_tracking_confidence=0.5,
+        min_hand_detection_confidence=0.45,
+        min_hand_presence_confidence=0.45,
+        min_tracking_confidence=0.45,
     )
     landmarker = vision.HandLandmarker.create_from_options(options)
 
@@ -988,6 +1048,9 @@ def main():
             app.next_page(now)
         elif key == ord("e"):
             app.facefx.next(now)
+        elif key == ord("l"):                     # light fix on the picture on/off (tracking always uses it)
+            tracker.show_fix = not tracker.show_fix
+            print("Light fix on the picture:", "on" if tracker.show_fix else "off")
         elif key == ord("h"):
             app.show_help = True
             app.help_since = time.time()
