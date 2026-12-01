@@ -12,8 +12,8 @@ import json
 import os
 import sys
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu,
                                QVBoxLayout, QWidget)
 
@@ -166,8 +166,21 @@ class Item(QWidget):
         self.setMinimumHeight(30)
         self.hover = False
 
+    def _font(self):
+        f = QFont(self.font())
+        f.setPointSizeF(13)
+        return f
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        fm = QFontMetrics(self._font())
+        r = fm.boundingRect(QRect(0, 0, max(50, w - 42), 2000), Qt.TextWordWrap, self.text)
+        return max(30, r.height() + 12)
+
     def sizeHint(self):
-        return self.minimumSizeHint()
+        return QSize(280, self.heightForWidth(280))
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -190,8 +203,7 @@ class Item(QWidget):
             p.setPen(QPen(QColor(255, 255, 255, 170), 1.6))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(box)
-        f = QFont(self.font())
-        f.setPointSizeF(13)
+        f = self._font()
         f.setStrikeOut(self.checked)
         p.setFont(f)
         p.setPen(QColor(255, 255, 255, 140 if self.checked else 240))
@@ -223,7 +235,7 @@ class Widget(QWidget):
         self.setWindowTitle(APP)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self._apply_flags()
-        self.setFixedWidth(310)
+        self.setFixedWidth(340)
 
         self.panel = QFrame(self)
         outer = QVBoxLayout(self)
