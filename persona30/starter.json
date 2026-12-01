@@ -1,6 +1,17 @@
 {
+  "version": 2,
   "phase": 0,
   "items": [
+    "5:00 am · Wake up",
+    "5:00–5:45 · Gym (45 min)",
+    "5:45–5:55 · Brush teeth",
+    "5:55–6:30 · Skincare (read 15 min during face mask)",
+    "6:30–6:40 · Get dressed",
+    "6:40–7:15 · Makeup",
+    "Go to school, study until class starts",
+    "9:00 pm · In bed, lights out"
+  ],
+  "old_items": [
     "5:00 am · Wake up",
     "5:00–5:15 · Brush teeth & freshen up",
     "5:15–6:00 · Gym (45 min)",

@@ -45,20 +45,23 @@ def load():
     d.setdefault("pos", None)
     d.setdefault("on_top", False)
     d.setdefault("opacity", 0.55)
-    # add the starter routine (starter.json) once, without touching anything you've already added
+    # the starter routine (starter.json): added once per version; an updated version replaces the old
+    # starter lines but keeps anything you added yourself
     starter = os.path.join(os.path.dirname(os.path.abspath(__file__)), "starter.json")
-    if not d.get("starter_applied") and os.path.exists(starter):
-        try:
-            with open(starter, encoding="utf-8") as f:
-                st = json.load(f)
-            items = d["phases"][st.get("phase", 0)]["items"]
-            for it in st["items"]:
-                if it not in items:
-                    items.append(it)
-            d["starter_applied"] = True
-            save(d)
-        except (OSError, ValueError, KeyError, IndexError):
-            pass
+    try:
+        with open(starter, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = None
+    applied = d.get("starter_version", 1 if d.get("starter_applied") else 0)
+    if st and applied < st.get("version", 1):
+        items = d["phases"][st.get("phase", 0)]["items"]
+        old = set(st.get("old_items", [])) | set(d.get("starter_items", []))
+        mine = [it for it in items if it not in old and it not in st["items"]]
+        items[:] = list(st["items"]) + mine
+        d["starter_version"] = st.get("version", 1)
+        d["starter_items"] = list(st["items"])
+        save(d)
     return d
 
 
