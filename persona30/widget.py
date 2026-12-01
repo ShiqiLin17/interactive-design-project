@@ -45,6 +45,20 @@ def load():
     d.setdefault("pos", None)
     d.setdefault("on_top", False)
     d.setdefault("opacity", 0.55)
+    # add the starter routine (starter.json) once, without touching anything you've already added
+    starter = os.path.join(os.path.dirname(os.path.abspath(__file__)), "starter.json")
+    if not d.get("starter_applied") and os.path.exists(starter):
+        try:
+            with open(starter, encoding="utf-8") as f:
+                st = json.load(f)
+            items = d["phases"][st.get("phase", 0)]["items"]
+            for it in st["items"]:
+                if it not in items:
+                    items.append(it)
+            d["starter_applied"] = True
+            save(d)
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
     return d
 
 
